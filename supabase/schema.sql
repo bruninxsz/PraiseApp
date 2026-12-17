@@ -322,6 +322,35 @@ grant select, insert, delete on public.cover_posts, public.cover_likes, public.c
 grant all on public.profiles, public.training_sessions, public.cover_posts, public.cover_likes, public.cover_comments to service_role;
 grant all on public.training_routines, public.routine_exercises, public.routine_training_sessions to service_role;
 
+-- Expose only public display names and aggregate points for the authenticated leaderboard.
+create or replace function public.public_leaderboard()
+returns table (rank_position bigint, user_id uuid, display_name text, total_points bigint)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with user_totals as (
+    select
+      profiles.id,
+      profiles.display_name,
+      coalesce(sum(training_sessions.points), 0)::bigint as total_points
+    from public.profiles as profiles
+    left join public.training_sessions as training_sessions on training_sessions.user_id = profiles.id
+    group by profiles.id, profiles.display_name
+  )
+  select
+    row_number() over (order by user_totals.total_points desc, lower(user_totals.display_name), user_totals.id),
+    user_totals.id,
+    user_totals.display_name,
+    user_totals.total_points
+  from user_totals
+  order by user_totals.total_points desc, lower(user_totals.display_name), user_totals.id;
+$$;
+
+revoke all on function public.public_leaderboard() from public, anon;
+grant execute on function public.public_leaderboard() to authenticated;
+
 -- Called only by the admin-users Edge Function using the service role key.
 create or replace function public.admin_training_counts()
 returns table (user_id uuid, training_count bigint)

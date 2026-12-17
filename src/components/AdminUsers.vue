@@ -30,6 +30,10 @@ async function invokeAdmin(options) {
   const { data, error } = await props.supabase.functions.invoke('admin-users', options)
   if (!error) return { data, error: null }
   let message = error.message || 'Não foi possível concluir a solicitação.'
+  console.error('Falha ao chamar a Edge Function admin-users:', error.name, error.context)
+  if (error.name === 'FunctionsFetchError') {
+    message = 'Não foi possível conectar à função admin-users. Confirme a URL do projeto, a conexão e se a função já foi publicada no Supabase.'
+  }
   if (error.context instanceof Response) {
     try {
       const body = await error.context.json()

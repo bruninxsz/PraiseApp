@@ -37,6 +37,7 @@ A listagem e as alterações de contas passam pela Edge Function `admin-users`, 
 
 ## Funcionalidades
 
+
 - `/routines` reúne rotinas pessoais, uma biblioteca editorial inicial e o histórico de sessões. As tabelas `training_routines`, `routine_exercises` e `routine_training_sessions` são criadas por `supabase/schema.sql`; a biblioteca pública ainda usa exemplos locais.
 
 - Login e cadastro por e-mail com Supabase Auth.

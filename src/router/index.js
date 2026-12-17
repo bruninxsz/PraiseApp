@@ -1,6 +1,14 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { supabase } from '../lib/supabase'
 
+function getSessionWithTimeout(milliseconds = 8000) {
+  let timeoutId
+  const timeout = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error('Authentication request timed out')), milliseconds)
+  })
+  return Promise.race([supabase.auth.getSession(), timeout]).finally(() => clearTimeout(timeoutId))
+}
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -8,7 +16,8 @@ const router = createRouter({
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), meta: { requiresAuth: true } },
     { path: '/ranking', name: 'ranking', component: () => import('../views/RankingView.vue'), meta: { requiresAuth: true } },
-    { path: '/train', name: 'train', component: () => import('../views/TrainView.vue'), meta: { requiresAuth: true } },
+    { path: '/history', redirect: { name: 'routines', query: { section: 'history' } } },
+    { path: '/train', redirect: { name: 'routines', query: { section: 'history' } } },
     { path: '/routines', name: 'routines', component: () => import('../views/TrainingRoutineView.vue'), meta: { requiresAuth: true } },
     { path: '/warmup', name: 'warmup', component: () => import('../views/WarmupView.vue'), meta: { requiresAuth: true } },
     { path: '/covers', name: 'covers', component: () => import('../views/CoversView.vue'), meta: { requiresAuth: true } },
@@ -29,7 +38,14 @@ router.beforeEach(async (to) => {
     return true
   }
 
-  const { data } = await supabase.auth.getSession()
+  if (to.name === 'login') return true
+
+  let data
+  try {
+    ({ data } = await getSessionWithTimeout())
+  } catch {
+    return to.meta.requiresAuth ? { name: 'login' } : true
+  }
   const currentUser = data.session?.user
   if (!currentUser && to.meta.requiresAuth) return { name: 'login' }
   if (currentUser && to.name === 'login') return { name: 'dashboard' }

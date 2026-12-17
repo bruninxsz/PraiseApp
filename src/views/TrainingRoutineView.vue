@@ -1,6 +1,8 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { publicRoutines, routineDifficulties, routineGoals, weekdays } from '../data/publicRoutines'
+import HistoryView from './HistoryView.vue'
 import {
   cancelRoutineSession,
   deleteRoutine as removeRoutine,
@@ -13,13 +15,15 @@ import {
 } from '../services/routines'
 
 const { supabase, user, notify, recordTrainingSession } = inject('praiseapp')
+const route = useRoute()
+const router = useRouter()
 const sections = [
   { id: 'mine', label: 'Minhas rotinas', icon: 'calendar' },
   { id: 'explore', label: 'Explorar rotinas', icon: 'search' },
   { id: 'history', label: 'Histórico', icon: 'activity' },
 ]
 
-const activeSection = ref('mine')
+const activeSection = ref(route.query.section === 'history' ? 'history' : 'mine')
 const routines = ref([])
 const sessions = ref([])
 const isLoading = ref(true)
@@ -43,7 +47,6 @@ const isUpdatingProgress = ref(false)
 const isDemo = computed(() => !supabase || user.value?.id === 'demo-user')
 const userId = computed(() => user.value?.id || 'guest')
 const completedSessions = computed(() => sessions.value.filter((session) => session.status === 'completed'))
-const orderedSessions = computed(() => [...sessions.value].sort((a, b) => new Date(b.started_at) - new Date(a.started_at)))
 const visibleLibrary = computed(() => publicRoutines.filter((routine) => {
   const term = searchTerm.value.trim().toLocaleLowerCase('pt-BR')
   const matchesTerm = !term || `${routine.name} ${routine.description} ${routine.author}`.toLocaleLowerCase('pt-BR').includes(term)
@@ -51,45 +54,22 @@ const visibleLibrary = computed(() => publicRoutines.filter((routine) => {
   const matchesDifficulty = difficultyFilter.value === 'Todos os níveis' || routine.difficulty === difficultyFilter.value
   return matchesTerm && matchesGoal && matchesDifficulty
 }))
-const totalTrainingMinutes = computed(() => completedSessions.value.reduce((sum, session) => sum + Number(session.actual_duration_minutes || 0), 0))
-const weeklyFrequency = computed(() => new Set(completedSessions.value.filter((session) => withinLastDays(session.completed_at || session.started_at, 7)).map((session) => localDateKey(session.completed_at || session.started_at))).size)
-const currentStreak = computed(() => {
-  const practiceDays = new Set(completedSessions.value.map((session) => localDateKey(session.completed_at || session.started_at)))
-  let count = 0
-  const cursor = new Date()
-  cursor.setHours(0, 0, 0, 0)
-  if (!practiceDays.has(localDateKey(cursor))) cursor.setDate(cursor.getDate() - 1)
-  while (practiceDays.has(localDateKey(cursor))) {
-    count += 1
-    cursor.setDate(cursor.getDate() - 1)
-  }
-  return count
-})
 const routineCounts = computed(() => completedSessions.value.reduce((counts, session) => {
   if (session.routine_id) counts[session.routine_id] = (counts[session.routine_id] || 0) + 1
   return counts
 }, {}))
-const weeklyActivity = computed(() => {
-  const days = []
-  for (let offset = 6; offset >= 0; offset -= 1) {
-    const day = new Date()
-    day.setHours(0, 0, 0, 0)
-    day.setDate(day.getDate() - offset)
-    const key = localDateKey(day)
-    const daySessions = completedSessions.value.filter((session) => localDateKey(session.completed_at || session.started_at) === key)
-    days.push({
-      key,
-      label: new Intl.DateTimeFormat('pt-BR', { weekday: 'short' }).format(day).replace('.', ''),
-      count: daySessions.length,
-      minutes: daySessions.reduce((sum, session) => sum + Number(session.actual_duration_minutes || 0), 0),
-    })
-  }
-  return days
-})
-const maxWeeklyMinutes = computed(() => Math.max(1, ...weeklyActivity.value.map((day) => day.minutes)))
 const editingRoutine = computed(() => routines.value.find((routine) => routine.id === editingRoutineId.value))
 const currentExerciseCount = computed(() => currentRoutine.value?.exercises?.length || currentSession.value?.exercises_total || 0)
 const currentProgress = computed(() => currentExerciseCount.value ? Math.round(completedExerciseIds.value.length / currentExerciseCount.value * 100) : 0)
+
+watch(() => route.query.section, (section) => {
+  if (section === 'history' || section === 'mine' || section === 'explore') activeSection.value = section
+})
+
+function selectSection(section) {
+  activeSection.value = section
+  router.replace({ query: { ...route.query, section } })
+}
 
 function blankRoutine() {
   return {
@@ -102,24 +82,6 @@ function blankRoutine() {
     is_active: true,
     exercises: [{ title: '', instructions: '', estimated_minutes: 5 }],
   }
-}
-
-function localDateKey(value) {
-  const date = value instanceof Date ? value : new Date(value)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-function withinLastDays(value, days) {
-  const date = new Date(value)
-  const start = new Date()
-  start.setHours(0, 0, 0, 0)
-  start.setDate(start.getDate() - (days - 1))
-  return date >= start && date <= new Date()
-}
-
-function formatDate(value, options = { day: 'numeric', month: 'short', year: 'numeric' }) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat('pt-BR', options).format(new Date(value)).replace('.', '')
 }
 
 function completedCount(routineId) {
@@ -139,7 +101,7 @@ async function loadData() {
     sessions.value = data.sessions
   } catch (error) {
     console.error('Falha ao carregar dados das rotinas:', error)
-    pageError.value = 'Não foi possível carregar suas rotinas e seu histórico. Confira a configuração do banco e tente novamente.'
+    pageError.value = 'Não foi possível carregar suas rotinas. Confira a configuração do banco e tente novamente.'
   } finally {
     isLoading.value = false
   }
@@ -293,15 +255,6 @@ async function startTraining(routine, session = null) {
   }
 }
 
-async function resumeFromHistory(session) {
-  const routine = routines.value.find((item) => item.id === session.routine_id)
-  if (!routine) {
-    notify('Esta rotina não está mais disponível para continuar.')
-    return
-  }
-  await startTraining(routine, session)
-}
-
 async function toggleExercise(exerciseId) {
   const next = completedExerciseIds.value.includes(exerciseId)
     ? completedExerciseIds.value.filter((id) => id !== exerciseId)
@@ -341,7 +294,7 @@ async function finishTraining() {
     const summaryRecorded = await recordTrainingSession(currentRoutine.value.name, duration)
     currentSession.value = null
     currentRoutine.value = null
-    notify(summaryRecorded ? 'Treinamento concluído. Seu histórico foi atualizado.' : 'Treinamento concluído. O resumo geral não pôde ser sincronizado.')
+    notify(summaryRecorded ? 'Treinamento concluído e registrado.' : 'Treinamento concluído. O resumo geral não pôde ser sincronizado.')
   } catch (error) {
     console.error('Falha ao finalizar sessão:', error)
     notify('Não foi possível concluir o treinamento. Seu progresso foi mantido.')
@@ -380,7 +333,7 @@ onMounted(loadData)
     </div>
 
     <nav class="routine-tabs" aria-label="Seções de treinamento">
-      <button v-for="section in sections" :key="section.id" type="button" :class="{ active: activeSection === section.id }" :aria-current="activeSection === section.id ? 'page' : undefined" @click="activeSection = section.id">
+      <button v-for="section in sections" :key="section.id" type="button" :class="{ active: activeSection === section.id }" :aria-current="activeSection === section.id ? 'page' : undefined" @click="selectSection(section.id)">
         <svg class="icon"><use :href="`#i-${section.icon}`" /></svg>{{ section.label }}
         <span v-if="section.id === 'mine'" class="routine-tab-count">{{ routines.length }}</span>
       </button>
@@ -431,14 +384,13 @@ onMounted(loadData)
         <span class="panel-kicker">UM PASSO DE CADA VEZ</span><h3>Sua primeira rotina começa aqui</h3>
         <p>Reúna os exercícios que fazem sentido para sua voz e transforme sua prática em um hábito leve e possível.</p>
         <button class="button button-primary" type="button" @click="openCreate()"><svg class="icon"><use href="#i-plus" /></svg> Criar minha primeira rotina</button>
-        <button class="text-button small routine-empty-link" type="button" @click="activeSection = 'explore'">Ou explore uma rotina pronta</button>
+        <button class="text-button small routine-empty-link" type="button" @click="selectSection('explore')">Ou explore uma rotina pronta</button>
       </div>
     </template>
 
     <template v-else-if="activeSection === 'explore'">
       <div class="routine-section-heading explore-heading">
         <div><span class="panel-kicker">BIBLIOTECA PRAISEAPP</span><h3>Encontre sua próxima prática</h3><p>Rotinas de referência para diferentes objetivos e momentos da sua jornada.</p></div>
-        <span class="library-source"><svg class="icon"><use href="#i-sparkles" /></svg> Curadoria PraiseApp</span>
       </div>
       <div class="routine-filters panel">
         <label class="routine-search"><svg class="icon"><use href="#i-search" /></svg><input v-model="searchTerm" type="search" placeholder="Buscar uma rotina..." aria-label="Buscar rotinas pelo nome" /></label>
@@ -458,37 +410,7 @@ onMounted(loadData)
       <p class="library-note"><svg class="icon"><use href="#i-shield" /></svg> Esta biblioteca inicial usa exemplos editoriais PraiseApp. Rotinas de professores poderão ser incluídas quando a publicação estiver disponível.</p>
     </template>
 
-    <template v-else>
-      <div class="routine-section-heading history-heading"><div><span class="panel-kicker">SUA JORNADA VOCAL</span><h3>Histórico de treinamentos</h3><p>Cada sessão concluída ajuda você a enxergar o caminho percorrido.</p></div></div>
-      <div class="routine-stats-grid">
-        <article class="panel routine-stat-card"><span class="routine-stat-icon"><svg class="icon"><use href="#i-check" /></svg></span><span class="panel-kicker">TREINAMENTOS CONCLUÍDOS</span><strong>{{ completedSessions.length }}</strong><small>sessões registradas</small></article>
-        <article class="panel routine-stat-card"><span class="routine-stat-icon stat-blue"><svg class="icon"><use href="#i-clock" /></svg></span><span class="panel-kicker">TEMPO DE PRÁTICA</span><strong>{{ totalTrainingMinutes }} <small>min</small></strong><small>tempo total em rotinas</small></article>
-        <article class="panel routine-stat-card"><span class="routine-stat-icon stat-violet"><svg class="icon"><use href="#i-calendar" /></svg></span><span class="panel-kicker">FREQUÊNCIA · 7 DIAS</span><strong>{{ weeklyFrequency }} <small>{{ weeklyFrequency === 1 ? 'dia' : 'dias' }}</small></strong><small>com prática nesta semana</small></article>
-        <article class="panel routine-stat-card"><span class="routine-stat-icon stat-orange"><svg class="icon"><use href="#i-flame" /></svg></span><span class="panel-kicker">SEQUÊNCIA ATUAL</span><strong>{{ currentStreak }} <small>{{ currentStreak === 1 ? 'dia' : 'dias' }}</small></strong><small>{{ currentStreak ? 'Continue no seu ritmo.' : 'Uma sessão inicia sua sequência.' }}</small></article>
-      </div>
-
-      <section class="panel activity-panel">
-        <div class="routine-panel-heading"><div><span class="panel-kicker">RITMO DA SEMANA</span><h4>Minutos de prática</h4></div><span class="activity-period">Últimos 7 dias</span></div>
-        <div class="weekly-bars" role="img" aria-label="Minutos de treinamento em cada um dos últimos sete dias">
-          <div v-for="day in weeklyActivity" :key="day.key" class="weekly-bar-column" :title="`${day.minutes} minutos · ${day.count} ${day.count === 1 ? 'treino' : 'treinos'}`"><span class="weekly-bar-value">{{ day.minutes || '' }}</span><div class="weekly-bar-track"><span :style="{ height: `${day.minutes ? Math.max(10, day.minutes / maxWeeklyMinutes * 100) : 3}%` }" :class="{ 'bar-has-training': day.minutes }"></span></div><small>{{ day.label }}</small></div>
-        </div>
-      </section>
-
-      <section class="panel routine-history-panel">
-        <div class="routine-panel-heading"><div><span class="panel-kicker">SESSÕES</span><h4>Atividade recente</h4></div><span class="history-count">{{ sessions.length }} registros</span></div>
-        <div v-if="orderedSessions.length" class="routine-history-list">
-          <article v-for="session in orderedSessions" :key="session.id" class="routine-history-row">
-            <span class="history-session-icon" :class="{ 'history-session-done': session.status === 'completed' }"><svg class="icon"><use :href="session.status === 'completed' ? '#i-check' : session.status === 'in_progress' ? '#i-play' : '#i-close'" /></svg></span>
-            <div class="routine-history-main"><b>{{ session.routine_name }}</b><span>{{ formatDate(session.started_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</span></div>
-            <div class="routine-history-exercises"><b>{{ session.exercises_completed || 0 }}/{{ session.exercises_total || 0 }}</b><small>exercícios</small></div>
-            <div class="routine-history-duration"><b>{{ session.actual_duration_minutes ? `${session.actual_duration_minutes} min` : '—' }}</b><small>duração</small></div>
-            <span class="history-status" :class="`history-${session.status}`">{{ session.status === 'completed' ? 'Concluído' : session.status === 'in_progress' ? 'Em andamento' : 'Encerrado' }}</span>
-            <button v-if="session.status === 'in_progress' && session.routine_id" class="text-button small" type="button" @click="resumeFromHistory(session)">Continuar</button>
-          </article>
-        </div>
-        <div v-else class="routine-empty history-empty"><div class="empty-illustration"><span class="empty-circle"><svg class="icon"><use href="#i-activity" /></svg></span></div><span class="panel-kicker">TODA JORNADA COMEÇA COM UMA NOTA</span><h3>Seu histórico começa com o primeiro treino</h3><p>Inicie uma rotina e suas sessões concluídas aparecerão aqui junto com seu progresso.</p><button class="button button-primary" type="button" :disabled="!routines.length" @click="activeSection = routines.length ? 'mine' : 'explore'">{{ routines.length ? 'Ver minhas rotinas' : 'Explorar rotinas' }} <svg class="icon"><use href="#i-arrow" /></svg></button></div>
-      </section>
-    </template>
+    <HistoryView v-else-if="activeSection === 'history'" />
 
     <div v-if="showForm" class="routine-modal-backdrop" @click.self="showForm = false">
       <section class="routine-modal routine-form-modal" role="dialog" aria-modal="true" :aria-label="editingRoutineId ? 'Editar rotina' : 'Criar rotina'">
@@ -518,7 +440,7 @@ onMounted(loadData)
     </div>
 
     <div v-if="confirmDelete" class="routine-modal-backdrop" @click.self="confirmDelete = null">
-      <section class="routine-modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-routine-title"><span class="confirm-icon"><svg class="icon"><use href="#i-trash" /></svg></span><h3 id="delete-routine-title">Excluir esta rotina?</h3><p><b>{{ confirmDelete.name }}</b> será removida da sua biblioteca. As sessões concluídas continuarão no histórico.</p><footer class="routine-modal-footer"><button class="button button-secondary" type="button" @click="confirmDelete = null">Manter rotina</button><button class="button button-danger" type="button" @click="deleteSelectedRoutine">Excluir rotina</button></footer></section>
+      <section class="routine-modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-routine-title"><span class="confirm-icon"><svg class="icon"><use href="#i-trash" /></svg></span><h3 id="delete-routine-title">Excluir esta rotina?</h3><p><b>{{ confirmDelete.name }}</b> será removida da sua biblioteca. As sessões concluídas continuarão registradas.</p><footer class="routine-modal-footer"><button class="button button-secondary" type="button" @click="confirmDelete = null">Manter rotina</button><button class="button button-danger" type="button" @click="deleteSelectedRoutine">Excluir rotina</button></footer></section>
     </div>
 
     <div v-if="currentSession && currentRoutine" class="routine-modal-backdrop training-backdrop">

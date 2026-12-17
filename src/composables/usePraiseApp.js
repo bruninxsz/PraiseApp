@@ -22,12 +22,6 @@ const isAdmin = ref(false)
 const sessions = ref([])
 const posts = ref([])
 const selectedVoice = ref('Soprano')
-const showTrainingForm = ref(false)
-const trainingType = ref('Técnica vocal')
-const trainingDuration = ref(20)
-const trainingPhoto = ref(null)
-const trainingPhotoPreview = ref('')
-const trainingSaving = ref(false)
 const coverTitle = ref('')
 const coverUrl = ref('')
 const coverComposer = ref(false)
@@ -38,7 +32,6 @@ const coverSaving = ref(false)
 const navItems = [
   { id: 'dashboard', label: 'Visão geral', icon: 'grid' },
   { id: 'ranking', label: 'Ranking', icon: 'trophy' },
-  { id: 'train', label: 'Treinar', icon: 'activity' },
   { id: 'routines', label: 'Rotinas', icon: 'calendar' },
   { id: 'warmup', label: 'Aquecer voz', icon: 'mic' },
   { id: 'covers', label: 'Covers', icon: 'play' },
@@ -47,14 +40,12 @@ const navItems = [
 const pageTitles = {
   dashboard: ['Visão geral', 'Seu progresso, no seu ritmo.'],
   ranking: ['Ranking', 'Acompanhe sua evolução e celebre cada passo.'],
-  train: ['Treinar', 'Cada sessão é mais um passo na sua evolução.'],
   routines: ['Treinamento', 'Organize suas rotinas e acompanhe cada sessão.'],
   warmup: ['Aquecer voz', 'Prepare sua voz com exercícios para o seu registro.'],
   covers: ['Covers', 'Compartilhe sua voz e acompanhe a comunidade.'],
-  admin: ['Administração', 'Gerencie contas e acompanhe a atividade dos usuários.'],
+  admin: ['Controle', 'Gerencie contas e acompanhe a atividade dos usuários.'],
 }
 
-const trainingOptions = ['Técnica vocal', 'Respiração', 'Afinação', 'Repertório', 'Aquecimento', 'Outro']
 const voiceTypes = [
   { name: 'Baixo', range: 'E2 – E4', detail: 'Graves com apoio e ressonância', color: 'voice-blue' },
   { name: 'Barítono', range: 'A2 – A4', detail: 'Equilíbrio entre graves e médios', color: 'voice-sky' },
@@ -118,6 +109,14 @@ const selectedVoiceInfo = computed(() => voiceTypes.find((voice) => voice.name =
 
 let authSubscription
 let toastTimeout
+
+function withTimeout(promise, milliseconds, message) {
+  let timeoutId
+  const timeout = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error(message)), milliseconds)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId))
+}
 
 function dateKey(value) {
   if (!value) return ''
@@ -216,44 +215,54 @@ function persistDemoData() {
   }
 }
 
-async function compressPhoto(file) {
-  const bitmap = await createImageBitmap(file)
-  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  bitmap.close()
-  return canvas.toDataURL('image/jpeg', 0.78)
+async function loadAllTrainingSessions() {
+  const pageSize = 1000
+  const allSessions = []
+  for (let start = 0; ; start += pageSize) {
+    const result = await supabase
+      .from('training_sessions')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .range(start, start + pageSize - 1)
+    if (result.error) return result
+    allSessions.push(...(result.data || []))
+    if ((result.data || []).length < pageSize) return { data: allSessions, error: null }
+  }
 }
 
 async function loadCloudData() {
   if (!supabase || !user.value) return
   isLoading.value = true
-  const [sessionResult, postResult, profileResult] = await Promise.all([
-    supabase.from('training_sessions').select('*').order('created_at', { ascending: false }),
-    supabase.from('cover_posts').select('id,user_id,title,video_url,created_at,profile:profiles(display_name),cover_comments(id,body,created_at,user_id,profile:profiles(display_name)),cover_likes(id,user_id)').order('created_at', { ascending: false }),
-    supabase.from('profiles').select('role').eq('id', user.value.id).maybeSingle(),
-  ])
-  isAdmin.value = !profileResult.error && profileResult.data?.role === 'admin'
-  if (sessionResult.error) notify('Não foi possível carregar seus treinos. Confira a configuração do banco.')
-  else {
-    const cloudSessions = sessionResult.data || []
-    const photoPaths = [...new Set(cloudSessions.map((session) => session.photo_url).filter((path) => path && !path.startsWith('http')))]
-    let signedPhotoUrls = {}
-    if (photoPaths.length) {
-      const signed = await supabase.storage.from('training-photos').createSignedUrls(photoPaths, 60 * 60 * 24 * 7)
-      if (!signed.error) signedPhotoUrls = Object.fromEntries((signed.data || []).map((photo) => [photo.path, photo.signedUrl]))
+  try {
+    const [sessionResult, postResult, profileResult] = await withTimeout(Promise.all([
+      loadAllTrainingSessions(),
+      supabase.from('cover_posts').select('id,user_id,title,video_url,created_at,profile:profiles(display_name),cover_comments(id,body,created_at,user_id,profile:profiles(display_name)),cover_likes(id,user_id)').order('created_at', { ascending: false }),
+      supabase.from('profiles').select('role').eq('id', user.value.id).maybeSingle(),
+    ]), 10000, 'O Supabase demorou para responder.')
+    isAdmin.value = !profileResult.error && profileResult.data?.role === 'admin'
+    if (sessionResult.error) notify('Não foi possível carregar seus treinos. Confira a configuração do banco.')
+    else {
+      const cloudSessions = sessionResult.data || []
+      const photoPaths = [...new Set(cloudSessions.map((session) => session.photo_url).filter((path) => path && !path.startsWith('http')))]
+      let signedPhotoUrls = {}
+      if (photoPaths.length) {
+        const signed = await withTimeout(supabase.storage.from('training-photos').createSignedUrls(photoPaths, 60 * 60 * 24 * 7), 10000, 'O armazenamento demorou para responder.')
+        if (!signed.error) signedPhotoUrls = Object.fromEntries((signed.data || []).map((photo) => [photo.path, photo.signedUrl]))
+      }
+      sessions.value = cloudSessions.map((session) => ({ ...session, photo_url: signedPhotoUrls[session.photo_url] || session.photo_url }))
     }
-    sessions.value = cloudSessions.map((session) => ({ ...session, photo_url: signedPhotoUrls[session.photo_url] || session.photo_url }))
+    if (postResult.error) notify('Não foi possível carregar os covers. Confira a configuração do banco.')
+    else posts.value = (postResult.data || []).map((post) => ({
+      ...post,
+      display_name: post.profile?.display_name || (post.user_id === user.value.id ? currentName.value : 'Cantor da comunidade'),
+      cover_comments: (post.cover_comments || []).map((comment) => ({ ...comment, display_name: comment.profile?.display_name || (comment.user_id === user.value.id ? currentName.value : 'Cantor') })),
+    }))
+  } catch (error) {
+    console.error('Falha ao carregar dados da conta:', error)
+    notify('Não foi possível carregar seus dados agora. Confira a conexão com o Supabase e tente novamente.')
+  } finally {
+    isLoading.value = false
   }
-  if (postResult.error) notify('Não foi possível carregar os covers. Confira a configuração do banco.')
-  else posts.value = (postResult.data || []).map((post) => ({
-    ...post,
-    display_name: post.profile?.display_name || (post.user_id === user.value.id ? currentName.value : 'Cantor da comunidade'),
-    cover_comments: (post.cover_comments || []).map((comment) => ({ ...comment, display_name: comment.profile?.display_name || (comment.user_id === user.value.id ? currentName.value : 'Cantor') })),
-  }))
-  isLoading.value = false
 }
 
 async function enterDemo() {
@@ -298,7 +307,7 @@ async function submitAuth() {
     return
   }
   if (authMode.value === 'register' && !result.data.session) {
-    authNotice.value = 'Conta criada! Confira seu e-mail para confirmar o cadastro.'
+    authError.value = 'O Supabase não iniciou uma sessão. Confirme que a opção “Confirm email” está desativada no painel do projeto.'
     return
   }
   user.value = result.data.user
@@ -318,7 +327,6 @@ async function logout() {
 
 function navigate(page) {
   if (page === 'admin' && !isAdmin.value) return
-  if (page !== 'train') showTrainingForm.value = false
   router.push({ name: page })
 }
 
@@ -333,81 +341,9 @@ async function updateCurrentUser(details) {
   if (data.session?.user) user.value = data.session.user
 }
 
-function openTraining(type = suggestedTraining.value.type) {
-  trainingType.value = type
-  showTrainingForm.value = true
-  navigate('train')
+function goToRoutines() {
+  navigate('routines')
   window.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
-function handlePhoto(event) {
-  const file = event.target.files?.[0]
-  if (!file) return
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    notify('Escolha uma imagem JPG, PNG ou WebP.')
-    return
-  }
-  if (file.size > 5 * 1024 * 1024) {
-    notify('A imagem deve ter no máximo 5 MB.')
-    return
-  }
-  if (trainingPhotoPreview.value) URL.revokeObjectURL(trainingPhotoPreview.value)
-  trainingPhoto.value = file
-  trainingPhotoPreview.value = URL.createObjectURL(file)
-}
-
-async function saveTraining() {
-  if (!trainingDuration.value || trainingDuration.value < 1) {
-    notify('Informe uma duração válida para o treino.')
-    return
-  }
-  if (Number(trainingDuration.value) > 300) {
-    notify('A duração máxima de uma sessão é 300 minutos.')
-    return
-  }
-  trainingSaving.value = true
-  const points = Math.max(5, Math.round(Number(trainingDuration.value) / 5) * 5)
-  let photoUrl = null
-  if (supabase && trainingPhoto.value) {
-    const path = `${user.value.id}/${Date.now()}-${trainingPhoto.value.name.replace(/[^a-zA-Z0-9._-]/g, '-')}`
-    const upload = await supabase.storage.from('training-photos').upload(path, trainingPhoto.value, { upsert: true })
-    if (upload.error) {
-      trainingSaving.value = false
-      notify('Não foi possível enviar a foto. Confira o bucket training-photos.')
-      return
-    }
-    photoUrl = path
-  } else if (trainingPhoto.value) {
-    try { photoUrl = await compressPhoto(trainingPhoto.value) }
-    catch { trainingSaving.value = false; notify('Não foi possível preparar a foto. Tente outra imagem.'); return }
-  }
-  const item = { training_type: trainingType.value, duration_minutes: Number(trainingDuration.value), points, photo_url: photoUrl }
-  if (supabase) {
-    const result = await supabase.from('training_sessions').insert({ ...item, user_id: user.value.id }).select().single()
-    if (result.error) {
-      trainingSaving.value = false
-      notify('Não foi possível salvar seu treino. Confira a tabela training_sessions.')
-      return
-    }
-    const savedSession = result.data
-    if (savedSession.photo_url) {
-      const signed = await supabase.storage.from('training-photos').createSignedUrl(savedSession.photo_url, 60 * 60 * 24 * 7)
-      savedSession.photo_url = signed.error ? '' : signed.data.signedUrl
-    }
-    sessions.value.unshift(savedSession)
-  } else {
-    sessions.value.unshift({ ...item, id: `demo-${Date.now()}`, created_at: new Date().toISOString() })
-    persistDemoData()
-  }
-  trainingSaving.value = false
-  showTrainingForm.value = false
-  trainingPhoto.value = null
-  const photoInput = document.getElementById('training-photo')
-  if (photoInput) photoInput.value = ''
-  if (trainingPhotoPreview.value) URL.revokeObjectURL(trainingPhotoPreview.value)
-  trainingPhotoPreview.value = ''
-  trainingDuration.value = 20
-  notify('Treino registrado. Mais um passo na sua jornada!')
 }
 
 async function recordTrainingSession(trainingName, durationMinutes) {
@@ -543,19 +479,15 @@ function formatRelative(value) {
   return `há ${days} dias`
 }
 
-onMounted(async () => {
+onMounted(() => {
   try {
     if (supabase) {
-      const { data } = await supabase.auth.getSession()
-      if (data.session?.user) {
-        user.value = data.session.user
-        await loadCloudData()
-      }
       const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
         if (session?.user) {
           const changedUser = user.value?.id !== session.user.id
           user.value = session.user
-          if (changedUser) loadCloudData()
+          if (changedUser) void loadCloudData()
+          if (route.name === 'login') router.replace({ name: 'dashboard' })
         } else {
           user.value = null
           isAdmin.value = false
@@ -567,6 +499,9 @@ onMounted(async () => {
       user.value = { id: 'demo-user', email: 'marina@praiseapp.com', user_metadata: { display_name: 'Marina Alves' } }
       loadDemoData()
     }
+  } catch (error) {
+    console.error('Falha ao iniciar a autenticação:', error)
+    if (route.meta.requiresAuth) void router.replace({ name: 'login' })
   } finally {
     authReady.value = true
   }
@@ -575,17 +510,15 @@ onMounted(async () => {
 onUnmounted(() => {
   authSubscription?.unsubscribe()
   clearTimeout(toastTimeout)
-  if (trainingPhotoPreview.value) URL.revokeObjectURL(trainingPhotoPreview.value)
 })
 
 return {
   supabase, activePage, user, authReady, authMode, authName, authEmail, authPassword, authError, authNotice, authLoading,
-  isLoading, toast, isAdmin, sessions, posts, selectedVoice, showTrainingForm, trainingType, trainingDuration,
-  trainingPhoto, trainingPhotoPreview, trainingSaving, coverTitle, coverUrl, coverComposer, commentDrafts, openComments,
+  isLoading, toast, isAdmin, sessions, posts, selectedVoice, coverTitle, coverUrl, coverComposer, commentDrafts, openComments,
   coverSaving, navItems, pageTitles, currentName, initials, todayLabel, lastSevenDays, weekSessionCount, weekScore,
   monthScore, totalScore, weekMinutes, streak, suggestedTraining, maxChartMinutes, maxChartPoints, recentSessions,
-  selectedVoiceInfo, trainingOptions, voiceTypes, submitAuth, sendPasswordReset, enterDemo, logout, navigate,
-  openTraining, handlePhoto, saveTraining, recordTrainingSession, youtubeSearch, videoEmbed, addCover, isLiked, toggleLike,
-  addComment, formatDate, formatRelative, notify, updateCurrentUser,
+  selectedVoiceInfo, voiceTypes, submitAuth, sendPasswordReset, enterDemo, logout, navigate,
+  goToRoutines, recordTrainingSession, youtubeSearch, videoEmbed, addCover, isLiked, toggleLike,
+  addComment, dateKey, formatDate, formatRelative, notify, updateCurrentUser,
 }
 }
